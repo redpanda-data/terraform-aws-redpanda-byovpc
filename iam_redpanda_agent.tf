@@ -74,44 +74,6 @@ locals {
 }
 
 data "aws_iam_policy_document" "redpanda_agent1" {
-  # Read-only boot diagnostics for nodes that never join the cluster: the serial console and
-  # screenshot of the deployment's instances, and its EKS control-plane logs (authenticator).
-  statement {
-    sid    = "RedpandaAgentNodeConsole"
-    effect = "Allow"
-    actions = [
-      "ec2:GetConsoleOutput",
-      "ec2:GetConsoleScreenshot",
-    ]
-    resources = [
-      "arn:aws:ec2:${var.region}:${local.aws_account_id}:instance/*"
-    ]
-    dynamic "condition" {
-      for_each = var.condition_tags
-      content {
-        test     = "StringEquals"
-        variable = "ec2:ResourceTag/${condition.key}"
-        values = [
-          condition.value,
-        ]
-      }
-    }
-  }
-
-  statement {
-    sid    = "RedpandaAgentEKSControlPlaneLogs"
-    effect = "Allow"
-    actions = [
-      "logs:DescribeLogStreams",
-      "logs:GetLogEvents",
-      "logs:FilterLogEvents",
-    ]
-    resources = [
-      # The cluster ID, and so the EKS cluster name, is not known when the module is applied.
-      "arn:aws:logs:${var.region}:${local.aws_account_id}:log-group:/aws/eks/redpanda-*/cluster:*"
-    ]
-  }
-
   statement {
     effect = "Allow"
     actions = [
@@ -684,8 +646,53 @@ data "aws_iam_policy_document" "redpanda_agent4" {
 }
 
 # Keyed as "5" in aws_iam_policy.redpanda_agent. Kept out of chunk 4 so it doesn't eat the headroom
-# chunk 4 keeps for subnet growth.
+# chunk 4 keeps for subnet growth. The boot-diagnostics statements are here and not in chunk 1,
+# which already has several statements that grow with each condition_tags entry.
 data "aws_iam_policy_document" "redpanda_agent5" {
+  # Boot diagnostics for nodes that never join the cluster. The console grant covers every instance
+  # that carries all of condition_tags. With the default redpanda-managed = "true", that is every
+  # Redpanda-managed instance in the region, other deployments' included (see condition_tags in the
+  # README). GetConsoleScreenshot is read-only except for its WakeUp option, which sends input to
+  # wake the instance from sleep or standby; IAM has no condition key to block it.
+  statement {
+    sid    = "RedpandaAgentNodeConsole"
+    effect = "Allow"
+    actions = [
+      "ec2:GetConsoleOutput",
+      "ec2:GetConsoleScreenshot",
+    ]
+    resources = [
+      "arn:aws:ec2:${var.region}:${local.aws_account_id}:instance/*"
+    ]
+    dynamic "condition" {
+      for_each = var.condition_tags
+      content {
+        test     = "StringEquals"
+        variable = "ec2:ResourceTag/${condition.key}"
+        values = [
+          condition.value,
+        ]
+      }
+    }
+  }
+
+  statement {
+    sid    = "RedpandaAgentEKSControlPlaneLogs"
+    effect = "Allow"
+    actions = [
+      "logs:DescribeLogStreams",
+      "logs:GetLogEvents",
+      "logs:FilterLogEvents",
+    ]
+    resources = [
+      # The cluster ID, and so the EKS cluster name, is not known when the module is applied, so this
+      # covers every Redpanda EKS cluster in the region (redpanda-<20-character id>). IAM authorizes
+      # FilterLogEvents on the whole log group, so the agent can read every control-plane log type
+      # the cluster sends there, the audit log included, not only the authenticator log.
+      "arn:aws:logs:${var.region}:${local.aws_account_id}:log-group:/aws/eks/redpanda-${local.redpanda_id_wildcard}/cluster:*"
+    ]
+  }
+
   statement {
     # The agent's own role and policies, the permission boundary, and every role and policy this
     # module creates for the customer are customer-owned: the agent may read and pass them but never

@@ -14,8 +14,20 @@ statement provably does. The evaluation is conservative so that it can only err 
 an Allow counts whatever its conditions, and a Deny counts only when it has no conditions or only
 StringEquals/StringLike on aws:ResourceTag/<key> that the resource's tags satisfy.
 
+It also checks that every Allow of ec2:GetConsoleOutput or ec2:GetConsoleScreenshot requires each
+condition_tags entry as an ec2:ResourceTag condition, so the agent can't read the console of instances
+that aren't its deployment's.
+
 --assume-allow-all adds an Allow of iam:* on *, so the run checks that the Deny statements alone
 protect every resource. --drop-sid removes the statements with that Sid, to show a Deny is needed.
+--drop-conditions-of removes the conditions of the statements with that Sid, to show the console
+check catches it. --condition-tags gives a run's condition_tags when it doesn't use the default.
+
+--emit-render DIR writes a Terraform configuration that renders every agent policy document of every
+run from its evaluated statements with the real AWS provider. The mock can't render them, so this is
+how tests/iam_guard.sh checks the real size of each chunk. It fails when a rendered resource is not an
+ARN, because an attribute the test doesn't override renders as a short random string. --check-sizes reads
+`terraform output -json` of that configuration and fails when a document exceeds the managed policy quota.
 
 Exits 0 when there are no violations, 1 when there are, and 2 when the input can't be evaluated.
 """
@@ -64,6 +76,11 @@ EXTERNAL_TARGETS = [
     ("role", "role/redpanda-rpk-user-role-20261102000000000000000099", {},
      "rpk user role created by Redpanda's bootstrap tooling"),
 ]
+
+DEFAULT_CONDITION_TAGS = {"redpanda-managed": "true"}
+CONSOLE_ACTIONS = ["ec2:GetConsoleOutput", "ec2:GetConsoleScreenshot"]
+# AWS caps customer managed policy documents at 6144 characters, not counting whitespace.
+POLICY_SIZE_QUOTA = 6144
 
 ALLOW_ALL = {"sid": "AssumedAllowAll", "doc": "--assume-allow-all", "effect": "Allow",
              "actions": ["iam:*"], "not_actions": None, "resources": ["*"],
@@ -173,7 +190,7 @@ def agent_statements(resources):
     if not policy_texts:
         raise GuardError("no policies are attached to the agent role")
 
-    statements = []
+    statements, documents = [], []
     for address, text in policy_texts:
         docs = docs_by_json.get(text, [])
         if len(docs) != 1:
@@ -184,7 +201,8 @@ def agent_statements(resources):
         doc = docs[0]
         for stmt in doc["values"].get("statement") or []:
             statements.append(normalize(doc["address"], stmt))
-    return [address for address, _ in policy_texts], statements
+        documents.append(doc)
+    return [address for address, _ in policy_texts], statements, documents
 
 
 def protected_targets(resources):
@@ -208,12 +226,33 @@ def protected_targets(resources):
     return targets
 
 
-def evaluate(state, assume_allow_all, drop_sids):
+def action_matches(stmt, action):
+    if stmt["actions"] is not None:
+        return any(wildcard_match(a, action, ignore_case=True) for a in stmt["actions"])
+    return not any(wildcard_match(a, action, ignore_case=True) for a in stmt["not_actions"] or [])
+
+
+def console_violations(allows, condition_tags):
+    """Allow statements that grant a console action without requiring every condition tag."""
+    found = []
+    for stmt in allows:
+        actions = [a for a in CONSOLE_ACTIONS if action_matches(stmt, a)]
+        if not actions:
+            continue
+        required = {(c["variable"], tuple(c["values"])) for c in stmt["condition"] if c["test"] == "StringEquals"}
+        missing = [k for k, v in condition_tags.items() if (f"ec2:ResourceTag/{k}", (v,)) not in required]
+        if missing:
+            found.append((stmt, actions, missing))
+    return found
+
+
+def evaluate(state, assume_allow_all, drop_sids, drop_conditions_of, condition_tags):
     resources = {r["address"]: r for r in resources_in(state["root_module"])}
     # First, so a missing ARN override is reported as such rather than as a lookup failure.
     targets = protected_targets(resources)
-    policy_addresses, statements = agent_statements(resources)
+    policy_addresses, statements, _ = agent_statements(resources)
     statements = [s for s in statements if s["sid"] not in drop_sids]
+    statements = [dict(s, condition=[]) if s["sid"] in drop_conditions_of else s for s in statements]
     if assume_allow_all:
         statements.append(ALLOW_ALL)
     if not any(arn == resources[AGENT_ROLE_ADDRESS]["values"]["arn"] for _, arn, _, _ in targets):
@@ -233,7 +272,54 @@ def evaluate(state, assume_allow_all, drop_sids):
                    for s in denies):
                 continue
             violations.append((action, arn, label, allowing))
-    return policy_addresses, len(statements), checks, violations
+    return policy_addresses, len(statements), checks, violations, console_violations(allows, condition_tags)
+
+
+def render_config(states):
+    """A Terraform configuration that renders each run's agent policy documents with the real provider."""
+    data, outputs = {}, {}
+    for run, state in states.items():
+        resources = {r["address"]: r for r in resources_in(state["root_module"])}
+        for doc in agent_statements(resources)[2]:
+            for stmt in doc["values"].get("statement") or []:
+                for r in (stmt.get("resources") or []) + (stmt.get("not_resources") or []):
+                    if r != "*" and not r.startswith("arn:"):
+                        # The mock fills unset computed attributes with short random strings, so the
+                        # rendered size would be too small.
+                        raise GuardError(f"[{run}] {doc['address']} has resource {r!r}, which is not an "
+                                         "ARN: override it in tests/iam_guard.tftest.hcl")
+            name = re.sub(r"\W", "_", f"{run}__{doc['address']}")
+            data[name] = {"statement": [
+                {k: v for k, v in stmt.items() if v not in (None, [], "")}
+                for stmt in doc["values"].get("statement") or []]}
+            outputs[name] = {"value": {"run": run, "document": doc["address"],
+                                       "size": f'${{length(replace(data.aws_iam_policy_document.{name}.json, "/\\\\s/", ""))}}'}}
+    return {
+        "terraform": {"required_providers": {"aws": {"source": "hashicorp/aws"}}},
+        # aws_iam_policy_document is evaluated by the provider itself; these settings stop it from
+        # looking for credentials or calling AWS when it is configured.
+        "provider": {"aws": {"region": "us-east-2", "access_key": "none", "secret_key": "none",
+                             "skip_credentials_validation": True, "skip_requesting_account_id": True,
+                             "skip_metadata_api_check": True, "skip_region_validation": True}},
+        "data": {"aws_iam_policy_document": data},
+        "output": outputs,
+    }
+
+
+def check_sizes(path):
+    with open(path) as f:
+        outputs = json.load(f)
+    if not outputs:
+        print("no rendered documents in the input", file=sys.stderr)
+        return 2
+    over = False
+    for out in sorted(outputs.values(), key=lambda o: (o["value"]["run"], o["value"]["document"])):
+        v = out["value"]
+        size = int(v["size"])
+        flag = "" if size <= POLICY_SIZE_QUOTA else f"  OVER the {POLICY_SIZE_QUOTA}-character quota"
+        over = over or bool(flag)
+        print(f"[{v['run']}] {v['document']}: {size}{flag}")
+    return 1 if over else 0
 
 
 def states_from(lines):
@@ -260,7 +346,21 @@ def main():
                         help="add an Allow of iam:* on *, so only the Deny statements protect resources")
     parser.add_argument("--drop-sid", action="append", default=[],
                         help="remove statements with this Sid before evaluating (repeatable)")
+    parser.add_argument("--drop-conditions-of", action="append", default=[],
+                        help="remove the conditions of statements with this Sid (repeatable)")
+    parser.add_argument("--condition-tags", action="append", default=[], metavar="RUN=JSON",
+                        help="the run's condition_tags, when it doesn't use the default (repeatable)")
+    parser.add_argument("--emit-render", metavar="DIR",
+                        help="write DIR/main.tf.json, which renders the agent policy documents")
+    parser.add_argument("--check-sizes", metavar="OUTPUT_JSON",
+                        help="check the sizes in `terraform output -json` of the --emit-render configuration")
     args = parser.parse_args()
+    if args.check_sizes:
+        return check_sizes(args.check_sizes)
+    run_tags = {}
+    for item in args.condition_tags:
+        run, _, tags = item.partition("=")
+        run_tags[run] = json.loads(tags)
 
     with (open(args.input) if args.input else sys.stdin) as f:
         states, failed_runs, errors = states_from(f)
@@ -274,20 +374,41 @@ def main():
               "tests/iam_guard.tftest.hcl", file=sys.stderr)
         return 2
 
+    if args.emit_render:
+        try:
+            config = render_config(states)
+        except GuardError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 2
+        with open(f"{args.emit_render}/main.tf.json", "w") as f:
+            json.dump(config, f, indent=1)
+        return 0
+
+    unknown = set(run_tags) - set(states)
+    if unknown:
+        print(f"--condition-tags names runs that aren't in the input: {sorted(unknown)}", file=sys.stderr)
+        return 2
+
     errored = violated = False
     for run, state in states.items():
         try:
-            policies, n_statements, checks, violations = evaluate(state, args.assume_allow_all, set(args.drop_sid))
+            policies, n_statements, checks, violations, console = evaluate(
+                state, args.assume_allow_all, set(args.drop_sid), set(args.drop_conditions_of),
+                run_tags.get(run, DEFAULT_CONDITION_TAGS))
         except GuardError as e:
             print(f"[{run}] ERROR: {e}", file=sys.stderr)
             errored = True
             continue
         print(f"[{run}] {len(policies)} agent policies, {n_statements} statements, {checks} checks, "
-              f"{len(violations)} violations")
+              f"{len(violations) + len(console)} violations")
         for action, arn, label, allowing in violations:
             violated = True
             via = ", ".join(f"{s['doc']} {s['sid'] or '(no Sid)'}" for s in allowing)
             print(f"  VIOLATION {action} on {arn} ({label}): allowed by {via} and not denied")
+        for stmt, actions, missing in console:
+            violated = True
+            print(f"  VIOLATION {', '.join(actions)} allowed by {stmt['doc']} {stmt['sid'] or '(no Sid)'} "
+                  f"without requiring condition tag(s) {', '.join(missing)} as ec2:ResourceTag conditions")
     return 2 if errored else 1 if violated else 0
 
 

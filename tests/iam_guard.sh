@@ -10,12 +10,15 @@ PRE_FIX_REF=994e9c9f647262f48b67006567e3483af5b16260
 
 DENY_SIDS=(RedpandaAgentDenyCustomerOwnedIAMWrites RedpandaAgentDenyModuleOwnedIAMWrites)
 
+# condition_tags of the extra_condition_tags run in tests/iam_guard.tftest.hcl.
+EXTRA_TAGS='extra_condition_tags={"redpanda-managed":"true","redpanda-deployment":"production-us-east-2-primary","cost-center":"data-platform-streaming-0042","owner-team":"platform-infrastructure-team"}'
+
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 pre_fix_tree="$work/pre-fix"
 trap 'git -C "$repo" worktree remove --force "$pre_fix_tree" 2>/dev/null || true; rm -rf "$work"' EXIT
 
-guard() { python3 "$repo/tests/iam_guard.py" "$@"; }
+guard() { python3 "$repo/tests/iam_guard.py" --condition-tags "$EXTRA_TAGS" "$@"; }
 
 # Exit status 1 means violations were found; 2 means the input couldn't be evaluated, which must not
 # count as the expected failure.
@@ -56,6 +59,19 @@ for sid in "${DENY_SIDS[@]}"; do
   echo "--- Current module with iam:* allowed and $sid removed: violations"
   expect_violations --assume-allow-all --drop-sid "$sid" "$work/current.json"
 done
+
+echo "--- Current module with the conditions of RedpandaAgentNodeConsole removed: violations"
+expect_violations --drop-conditions-of RedpandaAgentNodeConsole "$work/current.json"
+
+echo "--- Current module: every agent policy chunk fits the managed policy quota"
+# The mock fills each document's json with a placeholder, so render the evaluated statements with the
+# real provider. aws_iam_policy_document makes no AWS calls.
+mkdir "$work/render"
+python3 "$repo/tests/iam_guard.py" --emit-render "$work/render" "$work/current.json"
+no_aws terraform -chdir="$work/render" init -input=false >/dev/null
+no_aws terraform -chdir="$work/render" apply -auto-approve -input=false >/dev/null
+no_aws terraform -chdir="$work/render" output -json >"$work/sizes.json"
+python3 "$repo/tests/iam_guard.py" --check-sizes "$work/sizes.json"
 
 echo "--- Module before the self-write fix ($PRE_FIX_REF): violations"
 git -C "$repo" worktree add --quiet --detach "$pre_fix_tree" "$PRE_FIX_REF"
