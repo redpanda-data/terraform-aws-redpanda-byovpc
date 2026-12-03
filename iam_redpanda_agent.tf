@@ -74,6 +74,44 @@ locals {
 }
 
 data "aws_iam_policy_document" "redpanda_agent1" {
+  # Read-only boot diagnostics for nodes that never join the cluster: the serial console and
+  # screenshot of the deployment's instances, and its EKS control-plane logs (authenticator).
+  statement {
+    sid    = "RedpandaAgentNodeConsole"
+    effect = "Allow"
+    actions = [
+      "ec2:GetConsoleOutput",
+      "ec2:GetConsoleScreenshot",
+    ]
+    resources = [
+      "arn:aws:ec2:${var.region}:${local.aws_account_id}:instance/*"
+    ]
+    dynamic "condition" {
+      for_each = var.condition_tags
+      content {
+        test     = "StringEquals"
+        variable = "ec2:ResourceTag/${condition.key}"
+        values = [
+          condition.value,
+        ]
+      }
+    }
+  }
+
+  statement {
+    sid    = "RedpandaAgentEKSControlPlaneLogs"
+    effect = "Allow"
+    actions = [
+      "logs:DescribeLogStreams",
+      "logs:GetLogEvents",
+      "logs:FilterLogEvents",
+    ]
+    resources = [
+      # The cluster ID, and so the EKS cluster name, is not known when the module is applied.
+      "arn:aws:logs:${var.region}:${local.aws_account_id}:log-group:/aws/eks/redpanda-*/cluster:*"
+    ]
+  }
+
   statement {
     effect = "Allow"
     actions = [
@@ -114,6 +152,7 @@ data "aws_iam_policy_document" "redpanda_agent1" {
       "ec2:DescribeVpcEndpointServices",
       "ec2:DescribeVolumes",
       "ec2:DescribeTags",
+      "ec2:DescribeInstanceStatus",
       # The following elasticloadbalancing actions do not support resource types
       # https://docs.aws.amazon.com/service-authorization/latest/reference/list_awselasticloadbalancingv2.html
       "elasticloadbalancing:DescribeLoadBalancers",
