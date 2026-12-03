@@ -364,3 +364,23 @@ run "all_features" {
     create_rpk_user             = true
   }
 }
+
+# Several statements grow with each condition_tags entry. Extra tags of about 40 characters (key plus
+# value) check that every chunk still fits. tests/iam_guard.sh passes these tags to iam_guard.py.
+run "extra_condition_tags" {
+  command = apply
+
+  variables {
+    enable_private_link         = true
+    enable_redpanda_connect     = true
+    enable_redpanda_sql         = true
+    enable_glue_iceberg_catalog = true
+    create_rpk_user             = true
+    condition_tags = {
+      "redpanda-managed"    = "true"
+      "redpanda-deployment" = "production-us-east-2-primary"
+      "cost-center"         = "data-platform-streaming-0042"
+      "owner-team"          = "platform-infrastructure-team"
+    }
+  }
+}
