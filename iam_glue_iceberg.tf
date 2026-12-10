@@ -99,6 +99,8 @@ data "aws_iam_policy_document" "glue_iceberg_rpsql" {
       "arn:aws:glue:${var.region}:${local.aws_account_id}:catalog",
       "arn:aws:glue:${var.region}:${local.aws_account_id}:database/*",
       "arn:aws:glue:${var.region}:${local.aws_account_id}:table/*/*",
+      # glue:DeleteDatabase is also authorized against the database's user-defined functions.
+      "arn:aws:glue:${var.region}:${local.aws_account_id}:userDefinedFunction/*/*",
     ]
   }
 }
