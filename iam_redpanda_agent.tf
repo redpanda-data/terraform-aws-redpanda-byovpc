@@ -728,6 +728,8 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
         "arn:aws:glue:${var.region}:${local.aws_account_id}:catalog",
         "arn:aws:glue:${var.region}:${local.aws_account_id}:database/*",
         "arn:aws:glue:${var.region}:${local.aws_account_id}:table/*/*",
+        # glue:DeleteDatabase is also authorized against the database's user-defined functions.
+        "arn:aws:glue:${var.region}:${local.aws_account_id}:userDefinedFunction/*/*",
       ]
     }
   }
