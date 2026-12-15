@@ -10,6 +10,10 @@
 # from its name_prefix. iam_guard.py matches these against the policies' resource patterns, so a
 # made-up ARN could hide a self-inclusive wildcard. A resource without an override gets the
 # NOT-OVERRIDDEN ARN from the mock below, and iam_guard.py fails naming it.
+#
+# The other ARNs in the agent's policies (the S3 buckets, the lock table, the VPC and the subnets) get
+# overrides of the length AWS would generate, so the size check in tests/iam_guard.sh measures the
+# real size of each chunk. iam_guard.py fails when a rendered resource is not an ARN.
 
 mock_provider "aws" {
   mock_resource "aws_iam_role" {
@@ -41,6 +45,7 @@ mock_provider "aws" {
   mock_data "aws_vpc" {
     defaults = {
       cidr_block = "10.0.0.0/16"
+      arn        = "arn:aws:ec2:us-east-2:123456789012:vpc/vpc-0123456789abcdef0"
     }
   }
 
@@ -349,6 +354,87 @@ override_resource {
   }
 }
 
+# Storage
+
+override_resource {
+  target = aws_s3_bucket.management
+  values = {
+    arn = "arn:aws:s3:::rp-123456789012-us-east-2-mgmt-20261102000000000000000050"
+  }
+}
+
+override_resource {
+  target = aws_s3_bucket.redpanda_cloud_storage
+  values = {
+    arn = "arn:aws:s3:::redpanda-cloud-storage-20261102000000000000000051"
+  }
+}
+
+override_resource {
+  target = aws_s3_bucket.rpsql
+  values = {
+    arn = "arn:aws:s3:::redpanda-rpsql-cloud-storage-20261102000000000000000052"
+  }
+}
+
+# The six private subnets of private_subnet_cidrs. Each needs its own ARN: the provider drops
+# duplicate resources from a policy document.
+
+override_data {
+  target = data.aws_subnet.private[0]
+  values = {
+    cidr_block = "10.0.0.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef0"
+  }
+}
+
+override_data {
+  target = data.aws_subnet.private[1]
+  values = {
+    cidr_block = "10.0.2.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef1"
+  }
+}
+
+override_data {
+  target = data.aws_subnet.private[2]
+  values = {
+    cidr_block = "10.0.4.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef2"
+  }
+}
+
+override_data {
+  target = data.aws_subnet.private[3]
+  values = {
+    cidr_block = "10.0.6.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef3"
+  }
+}
+
+override_data {
+  target = data.aws_subnet.private[4]
+  values = {
+    cidr_block = "10.0.8.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef4"
+  }
+}
+
+override_data {
+  target = data.aws_subnet.private[5]
+  values = {
+    cidr_block = "10.0.10.0/24"
+    arn        = "arn:aws:ec2:us-east-2:123456789012:subnet/subnet-0123456789abcdef5"
+  }
+}
+
+override_resource {
+  target = aws_dynamodb_table.terraform_locks
+  values = {
+    arn = "arn:aws:dynamodb:us-east-2:123456789012:table/rp-123456789012-us-east-2-mgmt-tflock-abcdefghij"
+  }
+}
+
 run "defaults" {
   command = apply
 }
@@ -362,5 +448,98 @@ run "all_features" {
     enable_redpanda_sql         = true
     enable_glue_iceberg_catalog = true
     create_rpk_user             = true
+  }
+}
+
+# Several statements grow with each condition_tags entry. Extra tags of about 40 characters (key plus
+# value) check that every chunk still fits. tests/iam_guard.sh passes these tags to iam_guard.py.
+# Many ARNs contain the region, so this run uses a 14-character region, the longest commercial one,
+# and overrides the ARNs that carry the region again to match.
+run "extra_condition_tags" {
+  command = apply
+
+  override_resource {
+    target = aws_s3_bucket.management
+    values = {
+      arn = "arn:aws:s3:::rp-123456789012-ap-southeast-1-mgmt-20261102000000000000000050"
+    }
+  }
+
+  override_resource {
+    target = aws_dynamodb_table.terraform_locks
+    values = {
+      arn = "arn:aws:dynamodb:ap-southeast-1:123456789012:table/rp-123456789012-ap-southeast-1-mgmt-tflock-abcdefghij"
+    }
+  }
+
+  override_data {
+    target = data.aws_vpc.redpanda
+    values = {
+      cidr_block = "10.0.0.0/16"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:vpc/vpc-0123456789abcdef0"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[0]
+    values = {
+      cidr_block = "10.0.0.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef0"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[1]
+    values = {
+      cidr_block = "10.0.2.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef1"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[2]
+    values = {
+      cidr_block = "10.0.4.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef2"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[3]
+    values = {
+      cidr_block = "10.0.6.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef3"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[4]
+    values = {
+      cidr_block = "10.0.8.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef4"
+    }
+  }
+
+  override_data {
+    target = data.aws_subnet.private[5]
+    values = {
+      cidr_block = "10.0.10.0/24"
+      arn        = "arn:aws:ec2:ap-southeast-1:123456789012:subnet/subnet-0123456789abcdef5"
+    }
+  }
+
+  variables {
+    region                      = "ap-southeast-1"
+    enable_private_link         = true
+    enable_redpanda_connect     = true
+    enable_redpanda_sql         = true
+    enable_glue_iceberg_catalog = true
+    create_rpk_user             = true
+    condition_tags = {
+      "redpanda-managed"    = "true"
+      "redpanda-deployment" = "production-us-east-2-primary"
+      "cost-center"         = "data-platform-streaming-0042"
+      "owner-team"          = "platform-infrastructure-team"
+    }
   }
 }
