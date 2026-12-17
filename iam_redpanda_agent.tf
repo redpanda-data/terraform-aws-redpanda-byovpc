@@ -749,6 +749,34 @@ data "aws_iam_policy_document" "redpanda_agent5" {
 # The agent can create roles, but those roles are have these maximum boundaries
 data "aws_iam_policy_document" "agent_permission_boundary" {
 
+  # Private Link: managing the per-broker listeners and target groups on the cluster's load balancer.
+  # Describe* and the create calls take no resource ARN, so no narrower resource than "*" fits; the
+  # role's own policy is the narrower grant.
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid    = "PrivateLinkListeners"
+      effect = "Allow"
+      actions = [
+        "elasticloadbalancing:AddTags",
+        "elasticloadbalancing:RemoveTags",
+        "elasticloadbalancing:CreateListener",
+        "elasticloadbalancing:CreateTargetGroup",
+        "elasticloadbalancing:DeleteListener",
+        "elasticloadbalancing:DeleteTargetGroup",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeTags",
+        "elasticloadbalancing:DescribeTargetGroupAttributes",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetHealth",
+        "elasticloadbalancing:ModifyListener",
+        "elasticloadbalancing:ModifyTargetGroupAttributes",
+      ]
+      resources = ["*"]
+    }
+  }
+
+
   # AWS Glue Data Catalog access for the Iceberg REST catalog integration.
   # The agent-created broker and Redpanda SQL IRSA roles are capped by this
   # boundary; without this statement no attached policy can grant Glue.
