@@ -158,3 +158,13 @@ output "public_subnet_arns" {
   description = "List of public subnet ARNs"
   value       = [for s in data.aws_subnet.public : s.arn]
 }
+
+output "egress_endpoint_subnet_arns" {
+  value       = local.egress_endpoints_enabled ? local.egress_endpoint_subnet_arns : []
+  description = "ARNs of the Redpanda Connect egress connection endpoint subnets; empty when not configured. Set them as the network's egress_endpoint_subnets."
+}
+
+output "egress_endpoint_security_group_arn" {
+  value       = local.egress_endpoints_enabled ? aws_security_group.egress_endpoint[0].arn : null
+  description = "ARN of the Redpanda Connect egress connection endpoint security group; null when not configured. Set it as the network's egress_endpoint_security_group."
+}
