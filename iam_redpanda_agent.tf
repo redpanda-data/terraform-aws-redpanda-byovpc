@@ -749,6 +749,137 @@ data "aws_iam_policy_document" "redpanda_agent5" {
 # The agent can create roles, but those roles are have these maximum boundaries
 data "aws_iam_policy_document" "agent_permission_boundary" {
 
+  # Redpanda Connect egress gateways: the Redpanda Connect role creates and manages VPC endpoints in
+  # this VPC, so that pipelines can reach services through AWS PrivateLink. Only the Describe calls
+  # are on "*". The endpoint writes need the condition tags, as the agent's other writes do. The
+  # endpoints, their subnets and their security groups must be in this VPC. An endpoint to an
+  # AWS-owned service is not allowed.
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid    = "ConnectEgressDescribe"
+      effect = "Allow"
+      actions = [
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcEndpointServices",
+        "ec2:DescribeVpcEndpoints",
+      ]
+      resources = ["*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid       = "ConnectEgressCreateEndpoint"
+      effect    = "Allow"
+      actions   = ["ec2:CreateVpcEndpoint"]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:RequestTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
+  # A new endpoint must be in this VPC, so its subnets and security groups are in this VPC too.
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid     = "ConnectEgressCreateInThisVpc"
+      effect  = "Allow"
+      actions = ["ec2:CreateVpcEndpoint"]
+      resources = [
+        data.aws_vpc.redpanda.arn,
+        "arn:aws:ec2:${var.region}:${local.aws_account_id}:subnet/*",
+        "arn:aws:ec2:${var.region}:${local.aws_account_id}:security-group/*",
+      ]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid     = "ConnectEgressModifyInThisVpc"
+      effect  = "Allow"
+      actions = ["ec2:ModifyVpcEndpoint"]
+      resources = [
+        "arn:aws:ec2:${var.region}:${local.aws_account_id}:subnet/*",
+        "arn:aws:ec2:${var.region}:${local.aws_account_id}:security-group/*",
+      ]
+      condition {
+        test     = "ArnEquals"
+        variable = "ec2:Vpc"
+        values   = [data.aws_vpc.redpanda.arn]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid       = "ConnectEgressEndpointServices"
+      effect    = "Allow"
+      actions   = ["ec2:CreateVpcEndpoint"]
+      resources = ["arn:aws:ec2:${var.region}:*:vpc-endpoint-service/*"]
+      condition {
+        test     = "StringNotEquals"
+        variable = "ec2:VpceServiceOwner"
+        values   = ["amazon"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid       = "ConnectEgressTagOnCreate"
+      effect    = "Allow"
+      actions   = ["ec2:CreateTags"]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "ec2:CreateAction"
+        values   = ["CreateVpcEndpoint"]
+      }
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:RequestTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_redpanda_connect ? [1] : []
+    content {
+      sid    = "ConnectEgressManageEndpoints"
+      effect = "Allow"
+      actions = [
+        "ec2:CreateTags",
+        "ec2:DeleteVpcEndpoints",
+        "ec2:ModifyVpcEndpoint",
+      ]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:ResourceTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
   # AWS Glue Data Catalog access for the Iceberg REST catalog integration.
   # The agent-created broker and Redpanda SQL IRSA roles are capped by this
   # boundary; without this statement no attached policy can grant Glue.
