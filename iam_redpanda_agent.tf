@@ -6,6 +6,17 @@ locals {
   # deployment's permission boundary for roles, its condition_tags for policies and role tags) and
   # by the RedpandaAgentDeny* statements.
   redpanda_id_wildcard = join("", [for _ in range(20) : "?"])
+  # The load balancer and listener ids are not known before the cluster exists.
+  private_link_load_balancer_arn = "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:loadbalancer/net/*"
+  private_link_listener_arn      = "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:listener/net/*"
+  private_link_target_group_arns = concat([
+    "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*-rp-*",
+    "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*-kf-*/*",
+    "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*-seed/*",
+    "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*-console/*",
+    ], var.enable_redpanda_sql ? [
+    "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*-oxla*",
+  ] : [])
   agent_writable_role_arns = [
     "arn:aws:iam::${local.aws_account_id}:role/redpanda-cloud-storage-manager-*",
     "arn:aws:iam::${local.aws_account_id}:role/redpanda-console-secrets-manager-*",
@@ -749,33 +760,109 @@ data "aws_iam_policy_document" "redpanda_agent5" {
 # The agent can create roles, but those roles are have these maximum boundaries
 data "aws_iam_policy_document" "agent_permission_boundary" {
 
-  # Private Link: managing the per-broker listeners and target groups on the cluster's load balancer.
-  # Describe* and the create calls take no resource ARN, so no narrower resource than "*" fits; the
-  # role's own policy is the narrower grant.
+  # Private Link: the per-broker listeners and target groups on the cluster's load balancer. Only the
+  # Describe calls are on "*". The writes have the same resources and tag conditions as
+  # redpanda_agent_private_link, so a role made by the agent cannot change other load balancers in
+  # the account.
   dynamic "statement" {
     for_each = var.enable_private_link ? [1] : []
     content {
-      sid    = "PrivateLinkListeners"
+      sid    = "PrivateLinkDescribe"
       effect = "Allow"
       actions = [
-        "elasticloadbalancing:AddTags",
-        "elasticloadbalancing:RemoveTags",
-        "elasticloadbalancing:CreateListener",
-        "elasticloadbalancing:CreateTargetGroup",
-        "elasticloadbalancing:DeleteListener",
-        "elasticloadbalancing:DeleteTargetGroup",
         "elasticloadbalancing:DescribeListeners",
         "elasticloadbalancing:DescribeTags",
         "elasticloadbalancing:DescribeTargetGroupAttributes",
         "elasticloadbalancing:DescribeTargetGroups",
         "elasticloadbalancing:DescribeTargetHealth",
-        "elasticloadbalancing:ModifyListener",
-        "elasticloadbalancing:ModifyTargetGroupAttributes",
       ]
       resources = ["*"]
     }
   }
 
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid       = "PrivateLinkCreateListener"
+      effect    = "Allow"
+      actions   = ["elasticloadbalancing:CreateListener"]
+      resources = [local.private_link_load_balancer_arn]
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:RequestTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid       = "PrivateLinkCreateTargetGroup"
+      effect    = "Allow"
+      actions   = ["elasticloadbalancing:CreateTargetGroup"]
+      resources = local.private_link_target_group_arns
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:RequestTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid       = "PrivateLinkTagOnCreate"
+      effect    = "Allow"
+      actions   = ["elasticloadbalancing:AddTags"]
+      resources = concat([local.private_link_load_balancer_arn, local.private_link_listener_arn], local.private_link_target_group_arns)
+      condition {
+        test     = "StringEquals"
+        variable = "elasticloadbalancing:CreateAction"
+        values   = ["CreateListener", "CreateTargetGroup"]
+      }
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:RequestTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid    = "PrivateLinkManage"
+      effect = "Allow"
+      actions = [
+        "elasticloadbalancing:AddTags",
+        "elasticloadbalancing:RemoveTags",
+        "elasticloadbalancing:DeleteListener",
+        "elasticloadbalancing:ModifyListener",
+        "elasticloadbalancing:DeleteTargetGroup",
+        "elasticloadbalancing:ModifyTargetGroupAttributes",
+      ]
+      resources = concat([local.private_link_listener_arn], local.private_link_target_group_arns)
+      dynamic "condition" {
+        for_each = var.condition_tags
+        content {
+          test     = "StringEquals"
+          variable = "aws:ResourceTag/${condition.key}"
+          values   = [condition.value]
+        }
+      }
+    }
+  }
 
   # AWS Glue Data Catalog access for the Iceberg REST catalog integration.
   # The agent-created broker and Redpanda SQL IRSA roles are capped by this
