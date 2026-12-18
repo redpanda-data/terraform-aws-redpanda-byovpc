@@ -6,6 +6,8 @@ locals {
   # deployment's permission boundary for roles, its condition_tags for policies and role tags) and
   # by the RedpandaAgentDeny* statements.
   redpanda_id_wildcard = join("", [for _ in range(20) : "?"])
+  # The role connect-api runs as (aws-redpanda-applications in cloudv2).
+  redpanda_connect_role_arn_pattern = "arn:aws:iam::${local.aws_account_id}:role/redpanda-*-redpanda-connect"
   agent_writable_role_arns = [
     "arn:aws:iam::${local.aws_account_id}:role/redpanda-cloud-storage-manager-*",
     "arn:aws:iam::${local.aws_account_id}:role/redpanda-console-secrets-manager-*",
@@ -421,6 +423,7 @@ data "aws_iam_policy_document" "redpanda_agent2" {
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-connectors-secrets-manager-*",
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-*-redpanda-connect-secrets-manager",
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-*-redpanda-connect-pipeline-secrets-manager",
+      "arn:aws:iam::${local.aws_account_id}:policy/redpanda-*-redpanda-connect-egress",
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-*-secrets-reader-operator",
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-*-cluster-secrets-reader",
       "arn:aws:iam::${local.aws_account_id}:policy/redpanda-console-secrets-manager-*",
@@ -749,13 +752,11 @@ data "aws_iam_policy_document" "redpanda_agent5" {
 # The agent can create roles, but those roles are have these maximum boundaries
 data "aws_iam_policy_document" "agent_permission_boundary" {
 
-  # Redpanda Connect egress gateways: the Redpanda Connect role creates and manages VPC endpoints in
-  # this VPC, so that pipelines can reach services through AWS PrivateLink. Only the Describe calls
-  # are on "*". The endpoint writes need the condition tags, as the agent's other writes do. The
-  # endpoints, their subnets and their security groups must be in this VPC. An endpoint to an
-  # AWS-owned service is not allowed.
+  # Redpanda Connect egress connections: the Redpanda Connect role creates and manages VPC endpoints
+  # in this VPC, so that pipelines reach services through AWS PrivateLink. Every statement is for that
+  # role only, since this boundary caps every role the agent creates. Only with endpoint subnets.
   dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
+    for_each = local.egress_endpoints_enabled ? [1] : []
     content {
       sid    = "ConnectEgressDescribe"
       effect = "Allow"
@@ -766,16 +767,28 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
         "ec2:DescribeVpcEndpoints",
       ]
       resources = ["*"]
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
+      }
     }
   }
 
+  # A new endpoint carries the condition tags, so ConnectEgressOwnEndpoints keeps tag, modify and
+  # delete to endpoints of this deployment.
   dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
+    for_each = local.egress_endpoints_enabled ? [1] : []
     content {
-      sid       = "ConnectEgressCreateEndpoint"
+      sid       = "ConnectEgressCreateEndpoints"
       effect    = "Allow"
       actions   = ["ec2:CreateVpcEndpoint"]
-      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
+      }
       dynamic "condition" {
         for_each = var.condition_tags
         content {
@@ -787,88 +800,83 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
     }
   }
 
-  # A new endpoint must be in this VPC, so its subnets and security groups are in this VPC too.
+  # The endpoint subnets and their security group by ARN. CreateVpcEndpoint sends no ec2:Vpc for a
+  # subnet, and connect-api calls ModifyVpcEndpoint with AddSubnetIds when a service gains a zone, so
+  # neither may be conditioned on ec2:Vpc.
   dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
+    for_each = local.egress_endpoints_enabled ? [1] : []
     content {
-      sid     = "ConnectEgressCreateInThisVpc"
+      sid     = "ConnectEgressThisVPCSubnetsAndGroups"
+      effect  = "Allow"
+      actions = ["ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint"]
+      resources = concat(
+        local.egress_endpoint_subnet_arns,
+        [aws_security_group.egress_endpoint[0].arn],
+      )
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
+      }
+    }
+  }
+
+  # This VPC, and any endpoint service. The Redpanda Connect role's own policy still refuses AWS-owned
+  # services until they are supported.
+  dynamic "statement" {
+    for_each = local.egress_endpoints_enabled ? [1] : []
+    content {
+      sid     = "ConnectEgressThisVPCAnyService"
       effect  = "Allow"
       actions = ["ec2:CreateVpcEndpoint"]
       resources = [
         data.aws_vpc.redpanda.arn,
-        "arn:aws:ec2:${var.region}:${local.aws_account_id}:subnet/*",
-        "arn:aws:ec2:${var.region}:${local.aws_account_id}:security-group/*",
-      ]
-    }
-  }
-
-  dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
-    content {
-      sid     = "ConnectEgressModifyInThisVpc"
-      effect  = "Allow"
-      actions = ["ec2:ModifyVpcEndpoint"]
-      resources = [
-        "arn:aws:ec2:${var.region}:${local.aws_account_id}:subnet/*",
-        "arn:aws:ec2:${var.region}:${local.aws_account_id}:security-group/*",
+        "arn:aws:ec2:${var.region}:*:vpc-endpoint-service/*",
       ]
       condition {
-        test     = "ArnEquals"
-        variable = "ec2:Vpc"
-        values   = [data.aws_vpc.redpanda.arn]
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
       }
     }
   }
 
   dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
-    content {
-      sid       = "ConnectEgressEndpointServices"
-      effect    = "Allow"
-      actions   = ["ec2:CreateVpcEndpoint"]
-      resources = ["arn:aws:ec2:${var.region}:*:vpc-endpoint-service/*"]
-      condition {
-        test     = "StringNotEquals"
-        variable = "ec2:VpceServiceOwner"
-        values   = ["amazon"]
-      }
-    }
-  }
-
-  dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
+    for_each = local.egress_endpoints_enabled ? [1] : []
     content {
       sid       = "ConnectEgressTagOnCreate"
       effect    = "Allow"
       actions   = ["ec2:CreateTags"]
-      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
+      }
       condition {
         test     = "StringEquals"
         variable = "ec2:CreateAction"
         values   = ["CreateVpcEndpoint"]
       }
-      dynamic "condition" {
-        for_each = var.condition_tags
-        content {
-          test     = "StringEquals"
-          variable = "aws:RequestTag/${condition.key}"
-          values   = [condition.value]
-        }
-      }
     }
   }
 
   dynamic "statement" {
-    for_each = var.enable_redpanda_connect ? [1] : []
+    for_each = local.egress_endpoints_enabled ? [1] : []
     content {
-      sid    = "ConnectEgressManageEndpoints"
+      sid    = "ConnectEgressOwnEndpoints"
       effect = "Allow"
       actions = [
         "ec2:CreateTags",
         "ec2:DeleteVpcEndpoints",
         "ec2:ModifyVpcEndpoint",
       ]
-      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
+      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = [local.redpanda_connect_role_arn_pattern]
+      }
       dynamic "condition" {
         for_each = var.condition_tags
         content {
