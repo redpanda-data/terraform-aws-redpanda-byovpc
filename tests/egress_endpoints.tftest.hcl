@@ -520,3 +520,64 @@ run "egress_endpoints_need_redpanda_connect" {
 
   expect_failures = [terraform_data.egress_endpoint_subnets]
 }
+
+run "egress_endpoints_cidrs_need_module_vpc" {
+  command = plan
+
+  variables {
+    vpc_id                       = "vpc-0123456789abcdef0"
+    private_subnet_ids           = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2", "subnet-0aaaaaaaaaaaaaaa3"]
+    egress_endpoint_subnet_cidrs = ["10.0.20.0/26"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}
+
+run "egress_endpoints_one_cidr_per_zone" {
+  command = plan
+
+  variables {
+    zones                        = ["use2-az1", "use2-az2", "use2-az3"]
+    egress_endpoint_subnet_cidrs = ["10.0.20.0/26", "10.0.20.64/26", "10.0.20.128/26", "10.0.20.192/26"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}
+
+# Redpanda Connect leaves tag keys with a colon off the endpoints it creates, so a condition tag
+# with one would fail the boundary's aws:RequestTag check on every CreateVpcEndpoint.
+run "egress_endpoints_colon_condition_tag_refused" {
+  command = plan
+
+  variables {
+    condition_tags               = { "redpanda-managed" = "true", "team:owner" = "data" }
+    egress_endpoint_subnet_cidrs = ["10.0.20.0/26"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}
+
+run "egress_endpoints_private_subnet_refused" {
+  command = plan
+
+  variables {
+    vpc_id                     = "vpc-0123456789abcdef0"
+    private_subnet_ids         = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2", "subnet-0aaaaaaaaaaaaaaa3"]
+    egress_endpoint_subnet_ids = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0bbbbbbbbbbbbbbb2"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}
+
+run "egress_endpoints_public_subnet_refused" {
+  command = plan
+
+  variables {
+    vpc_id                     = "vpc-0123456789abcdef0"
+    private_subnet_ids         = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2", "subnet-0aaaaaaaaaaaaaaa3"]
+    public_subnet_ids          = ["subnet-0ccccccccccccccc1"]
+    egress_endpoint_subnet_ids = ["subnet-0ccccccccccccccc1"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}

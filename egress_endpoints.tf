@@ -34,6 +34,19 @@ resource "terraform_data" "egress_endpoint_subnets" {
       condition     = !local.create_vpc || length(var.egress_endpoint_subnet_cidrs) <= length(local.zones)
       error_message = "egress_endpoint_subnet_cidrs takes at most one CIDR per availability zone."
     }
+    # The endpoint subnets hold only endpoint interfaces; the cluster refuses shared ones at network create.
+    precondition {
+      condition = length(setintersection(
+        toset(var.egress_endpoint_subnet_ids), toset(concat(var.private_subnet_ids, var.public_subnet_ids)),
+      )) == 0
+      error_message = "egress_endpoint_subnet_ids must be dedicated subnets, not any of private_subnet_ids or public_subnet_ids."
+    }
+    # Redpanda Connect leaves tag keys with a colon off the endpoints it creates, so the boundary's
+    # aws:RequestTag check for such a condition tag would refuse every endpoint.
+    precondition {
+      condition     = !local.egress_endpoints_enabled || alltrue([for key in keys(var.condition_tags) : length(regexall(":", key)) == 0])
+      error_message = "condition_tags keys can't contain a colon when egress endpoints are enabled: Redpanda Connect can't tag its endpoints with them."
+    }
   }
 }
 
