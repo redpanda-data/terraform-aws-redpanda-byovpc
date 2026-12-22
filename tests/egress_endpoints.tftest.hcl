@@ -620,3 +620,18 @@ run "egress_endpoints_public_subnet_refused" {
 
   expect_failures = [terraform_data.egress_endpoint_subnets]
 }
+
+# A single-AZ cluster passes its one zone; the module still spreads private subnets over three.
+run "egress_endpoints_single_az" {
+  command = plan
+
+  variables {
+    zones                        = ["use2-az1"]
+    egress_endpoint_subnet_cidrs = ["10.0.20.0/26"]
+  }
+
+  assert {
+    condition     = length(aws_subnet.egress_endpoint) == 1
+    error_message = "a single-AZ cluster should get one endpoint subnet"
+  }
+}

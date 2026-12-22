@@ -34,13 +34,14 @@ resource "terraform_data" "egress_endpoint_subnets" {
       condition     = !local.create_vpc || length(var.egress_endpoint_subnet_cidrs) <= length(local.zones)
       error_message = "egress_endpoint_subnet_cidrs takes at most one CIDR per availability zone."
     }
-    # Private subnet i and endpoint subnet i both go in element(local.zones, i), so the private
-    # subnets this module creates span min(private CIDRs, zones) zones; each needs an endpoint subnet.
+    # Endpoint subnet i goes in element(local.zones, i), and local.zones starts with var.zones, the
+    # cluster's zones. The module pads local.zones to three for its own subnets, so a single-AZ
+    # cluster needs only one endpoint subnet.
     precondition {
       condition = !local.create_private_subnets || length(var.egress_endpoint_subnet_cidrs) == 0 || (
-        length(var.egress_endpoint_subnet_cidrs) == min(length(var.private_subnet_cidrs), length(local.zones))
+        length(var.egress_endpoint_subnet_cidrs) >= min(length(var.zones), length(var.private_subnet_cidrs))
       )
-      error_message = "egress_endpoint_subnet_cidrs needs one CIDR for each availability zone the private subnets use."
+      error_message = "egress_endpoint_subnet_cidrs needs one CIDR for each availability zone in zones."
     }
     # The endpoint subnets hold only endpoint interfaces; the cluster refuses shared ones at network create.
     precondition {
