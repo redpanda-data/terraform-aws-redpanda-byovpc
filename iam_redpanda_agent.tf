@@ -783,7 +783,7 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
       sid       = "ConnectEgressCreateEndpoints"
       effect    = "Allow"
       actions   = ["ec2:CreateVpcEndpoint"]
-      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
       condition {
         test     = "ArnLike"
         variable = "aws:PrincipalArn"
@@ -847,7 +847,7 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
       sid       = "ConnectEgressTagOnCreate"
       effect    = "Allow"
       actions   = ["ec2:CreateTags"]
-      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
       condition {
         test     = "ArnLike"
         variable = "aws:PrincipalArn"
@@ -871,7 +871,7 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
         "ec2:DeleteVpcEndpoints",
         "ec2:ModifyVpcEndpoint",
       ]
-      resources = ["${local.egress_arn_prefix}:vpc-endpoint/*"]
+      resources = ["arn:aws:ec2:${var.region}:${local.aws_account_id}:vpc-endpoint/*"]
       condition {
         test     = "ArnLike"
         variable = "aws:PrincipalArn"

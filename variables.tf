@@ -344,7 +344,8 @@ variable "egress_endpoint_subnet_ids" {
   default     = []
   description = <<-HELP
   IDs of existing subnets in this VPC for Redpanda Connect egress connection endpoints, at most one
-  per availability zone, covering every zone the cluster uses. Requires enable_redpanda_connect.
+  per availability zone. They must also cover every zone the cluster uses; the module can't see the
+  cluster's zones, so that is checked when the network is created. Requires enable_redpanda_connect.
   Setting this or egress_endpoint_subnet_cidrs also creates the endpoint security group. Mutually
   exclusive with egress_endpoint_subnet_cidrs.
   HELP
