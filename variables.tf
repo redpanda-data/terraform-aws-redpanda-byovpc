@@ -326,3 +326,27 @@ variable "enable_public_private_connections" {
   Requires public subnets in every AZ that hosts broker nodes (see public_subnet_ids).
   HELP
 }
+
+variable "egress_endpoint_subnet_cidrs" {
+  type        = list(string)
+  default     = []
+  description = <<-HELP
+  CIDRs of subnets to create for Redpanda Connect egress connection endpoints, one per availability
+  zone, in the same zone order as private_subnet_cidrs. Only when this module creates the VPC; with
+  vpc_id set, use egress_endpoint_subnet_ids. Requires enable_redpanda_connect. Setting this or
+  egress_endpoint_subnet_ids also creates the endpoint security group. Mutually exclusive with
+  egress_endpoint_subnet_ids.
+  HELP
+}
+
+variable "egress_endpoint_subnet_ids" {
+  type        = list(string)
+  default     = []
+  description = <<-HELP
+  IDs of existing subnets in this VPC for Redpanda Connect egress connection endpoints, at most one
+  per availability zone. They must also cover every zone the cluster uses; the module can't see the
+  cluster's zones, so that is checked when the network is created. Requires enable_redpanda_connect.
+  Setting this or egress_endpoint_subnet_cidrs also creates the endpoint security group. Mutually
+  exclusive with egress_endpoint_subnet_cidrs.
+  HELP
+}

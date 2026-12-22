@@ -42,3 +42,6 @@ jobs:
 
       - name: Agent IAM guard
         run: tests/iam_guard.sh
+
+      - name: Egress endpoint tests
+        run: terraform test -filter=tests/egress_endpoints.tftest.hcl
