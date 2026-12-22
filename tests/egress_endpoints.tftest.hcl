@@ -439,12 +439,39 @@ run "egress_endpoints_created_subnets" {
     error_message = "the endpoint security group should admit the Redpanda Connect nodes"
   }
   assert {
+    condition = toset([
+      for s in data.aws_iam_policy_document.agent_permission_boundary.statement : s.sid
+      if startswith(s.sid == null ? "" : s.sid, "ConnectEgress")
+      ]) == toset([
+      "ConnectEgressDescribe",
+      "ConnectEgressCreateEndpoints",
+      "ConnectEgressThisVPCSubnetsAndGroups",
+      "ConnectEgressThisVPCAnyService",
+      "ConnectEgressTagOnCreate",
+      "ConnectEgressOwnEndpoints",
+    ])
+    error_message = "the boundary should render exactly the six ConnectEgress statements"
+  }
+  assert {
     condition = alltrue([
       for s in data.aws_iam_policy_document.agent_permission_boundary.statement :
-      s.condition != null && length([for c in s.condition : c if c.variable == "aws:PrincipalArn"]) == 1
+      s.condition != null && [
+        for c in s.condition : "${c.test} ${join(",", c.values)}" if c.variable == "aws:PrincipalArn"
+      ] == ["ArnLike arn:aws:iam::123456789012:role/redpanda-*-redpanda-connect"]
       if startswith(s.sid == null ? "" : s.sid, "ConnectEgress")
     ])
     error_message = "every ConnectEgress statement should be for the Redpanda Connect role only"
+  }
+  assert {
+    condition = contains(one([
+      for s in data.aws_iam_policy_document.agent_permission_boundary.statement : s.resources
+      if s.sid == "ConnectEgressThisVPCSubnetsAndGroups"
+    ]), aws_security_group.egress_endpoint[0].arn)
+    error_message = "the endpoint security group should be among the subnets-and-groups resources"
+  }
+  assert {
+    condition     = aws_security_group.egress_endpoint[0].tags == var.default_tags
+    error_message = "the endpoint security group should carry default_tags"
   }
   assert {
     condition = alltrue(flatten([
@@ -539,6 +566,18 @@ run "egress_endpoints_one_cidr_per_zone" {
   variables {
     zones                        = ["use2-az1", "use2-az2", "use2-az3"]
     egress_endpoint_subnet_cidrs = ["10.0.20.0/26", "10.0.20.64/26", "10.0.20.128/26", "10.0.20.192/26"]
+  }
+
+  expect_failures = [terraform_data.egress_endpoint_subnets]
+}
+
+# The private subnets span three zones, so one endpoint subnet would leave two zones without one.
+run "egress_endpoints_one_cidr_per_private_zone" {
+  command = plan
+
+  variables {
+    zones                        = ["use2-az1", "use2-az2", "use2-az3"]
+    egress_endpoint_subnet_cidrs = ["10.0.20.0/26"]
   }
 
   expect_failures = [terraform_data.egress_endpoint_subnets]

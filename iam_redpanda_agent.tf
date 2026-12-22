@@ -821,8 +821,8 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
     }
   }
 
-  # This VPC, and any endpoint service. The Redpanda Connect role's own policy still refuses AWS-owned
-  # services until they are supported.
+  # This VPC, and any endpoint service in the region, AWS-owned services included. Redpanda Connect
+  # creates every endpoint with private DNS off; this boundary does not check that.
   dynamic "statement" {
     for_each = local.egress_endpoints_enabled ? [1] : []
     content {

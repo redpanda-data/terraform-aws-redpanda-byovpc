@@ -34,6 +34,14 @@ resource "terraform_data" "egress_endpoint_subnets" {
       condition     = !local.create_vpc || length(var.egress_endpoint_subnet_cidrs) <= length(local.zones)
       error_message = "egress_endpoint_subnet_cidrs takes at most one CIDR per availability zone."
     }
+    # Private subnet i and endpoint subnet i both go in element(local.zones, i), so the private
+    # subnets this module creates span min(private CIDRs, zones) zones; each needs an endpoint subnet.
+    precondition {
+      condition = !local.create_private_subnets || length(var.egress_endpoint_subnet_cidrs) == 0 || (
+        length(var.egress_endpoint_subnet_cidrs) == min(length(var.private_subnet_cidrs), length(local.zones))
+      )
+      error_message = "egress_endpoint_subnet_cidrs needs one CIDR for each availability zone the private subnets use."
+    }
     # The endpoint subnets hold only endpoint interfaces; the cluster refuses shared ones at network create.
     precondition {
       condition = length(setintersection(
@@ -66,6 +74,7 @@ resource "aws_security_group" "egress_endpoint" {
   name_prefix = "${var.common_prefix}-rpcn-egress-"
   description = "Redpanda Connect egress connection endpoints"
   vpc_id      = data.aws_vpc.redpanda.id
+  tags        = var.default_tags
   lifecycle {
     create_before_destroy = true
   }
