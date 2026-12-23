@@ -981,6 +981,53 @@ data "aws_iam_policy_document" "agent_permission_boundary" {
     resources = ["*"]
   }
 
+  # The AWS Private Link controller (psc-controller, an agent-created IRSA role capped by this
+  # boundary) manages the per-broker listeners and target groups on the cluster's NLB. Without this
+  # statement every call it makes is denied ("no permissions boundary allows the
+  # elasticloadbalancing:CreateListener action") and Private Link clusters cannot scale or upgrade
+  # once the controller owns those resources. Same actions as its role policy in cloudv2
+  # (terraform/provisioners/kubernetes-redpanda-aws/private_link_controller.tf).
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid    = "RedpandaPrivateLinkControllerDescribe"
+      effect = "Allow"
+      actions = [
+        # These elasticloadbalancing actions do not support resource types
+        # https://docs.aws.amazon.com/service-authorization/latest/reference/list_awselasticloadbalancingv2.html
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeTags",
+        "elasticloadbalancing:DescribeTargetGroupAttributes",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetHealth",
+      ]
+      resources = ["*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_private_link ? [1] : []
+    content {
+      sid    = "RedpandaPrivateLinkControllerWrite"
+      effect = "Allow"
+      actions = [
+        "elasticloadbalancing:AddTags",
+        "elasticloadbalancing:RemoveTags",
+        "elasticloadbalancing:CreateListener",
+        "elasticloadbalancing:ModifyListener",
+        "elasticloadbalancing:DeleteListener",
+        "elasticloadbalancing:CreateTargetGroup",
+        "elasticloadbalancing:DeleteTargetGroup",
+        "elasticloadbalancing:ModifyTargetGroupAttributes",
+      ]
+      resources = [
+        "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:loadbalancer/net/*",
+        "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:listener/net/*",
+        "arn:aws:elasticloadbalancing:${var.region}:${local.aws_account_id}:targetgroup/*",
+      ]
+    }
+  }
+
   dynamic "statement" {
     for_each = data.aws_s3_bucket.source_bucket
     content {

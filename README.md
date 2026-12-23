@@ -158,6 +158,14 @@ module "redpanda_byoc" {
 }
 ```
 
+`enable_private_link = true` also allows the Elastic Load Balancing v2 actions in the **agent
+permissions boundary** that the Private Link controller needs. The controller is an agent-created
+IRSA role capped by that boundary and manages the per-broker listeners and target groups on the
+cluster's network load balancer. An existing Private Link deployment must re-apply this module
+(and then re-run `rpk cloud byoc aws apply`) before Redpanda moves the cluster onto the controller;
+without it the controller's calls are denied with
+`... because no permissions boundary allows the elasticloadbalancing:CreateListener action`.
+
 
 ## Dual (public+private) listener clusters
 
